@@ -254,8 +254,8 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var subscriptionAutoUpdateDelay by profileCacheStore.stringToInt(Key.SUBSCRIPTION_AUTO_UPDATE_DELAY) { 360 }
 
     var rulesFirstCreate by profileCacheStore.boolean("rulesFirstCreate")
-    /** One-shot: enable legacy disabled geosite:cn / geoip:cn rules. */
-    var chinaSplitMigrated by profileCacheStore.boolean("chinaSplitMigrated")
+    /** One-shot migration for default CN split + quiet ads/quic defaults. */
+    var chinaSplitMigrated by profileCacheStore.boolean("chinaSplitMigratedV2")
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
     }

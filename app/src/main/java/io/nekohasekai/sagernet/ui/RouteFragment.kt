@@ -226,6 +226,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             ruleListView.post {
                 ruleList.add(rule)
                 ruleAdapter.notifyItemInserted(ruleList.size)
+                // Only prompt reload when VPN is already up (user-visible change).
                 needReload()
             }
         }
@@ -234,6 +235,8 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             val index = ruleList.indexOfFirst { it.id == rule.id }
             if (index == -1) return
             ruleListView.post {
+                // Avoid IndexOutOfBounds if list was reset while posting.
+                if (index !in ruleList.indices) return@post
                 ruleList[index] = rule
                 ruleAdapter.notifyItemChanged(index + 1)
                 needReload()

@@ -158,7 +158,8 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
             val enabled = newValue as Boolean
             runOnDefaultDispatcher {
                 DataStore.autoSplitChina = enabled
-                ProfileManager.syncChinaSplitRules(enabled)
+                // Silent DB sync; this listener already shows a single needReload snackbar.
+                ProfileManager.syncChinaSplitRules(enabled, notifyUi = false)
             }
             needReload()
             true

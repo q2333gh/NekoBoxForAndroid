@@ -162,9 +162,11 @@ object ProfileManager {
         return rule
     }
 
-    suspend fun updateRule(rule: RuleEntity) {
+    suspend fun updateRule(rule: RuleEntity, post: Boolean = true) {
         SagerDatabase.rulesDao.updateRule(rule)
-        ruleIterator { onUpdated(rule) }
+        if (post) {
+            ruleIterator { onUpdated(rule) }
+        }
     }
 
     suspend fun deleteRule(ruleId: Long) {
@@ -188,11 +190,11 @@ object ProfileManager {
      * Ensure built-in route rules exist and CN split rules match [DataStore.autoSplitChina].
      *
      * Default policy (autoSplitChina=true):
-     * - geosite:cn / geoip:cn → direct (bypass)
-     * - everything else → proxy (sing-box default / route.final)
-     * - LAN bypass via DataStore.bypassLan*
+     * - geosite:cn / geoip:cn → direct (bypass), enabled
+     * - everything else → proxy (route.final)
      *
-     * Must run before building config / starting VPN so split works without opening Route UI.
+     * All system seed/sync writes are silent (post=false) so they never spam
+     * "need reload" snackbars or break a fresh install UX.
      */
     suspend fun ensureDefaultRouteRules() {
         var rules = SagerDatabase.rulesDao.allRules()
@@ -207,38 +209,50 @@ object ProfileManager {
             DataStore.chinaSplitMigrated = true
             var changed = false
             for (rule in rules) {
-                val isCnSplit = rule.domains.contains("geosite:cn") || rule.ip.contains("geoip:cn")
-                if (isCnSplit && !rule.enabled && DataStore.autoSplitChina) {
+                if (!isChinaSplitRule(rule)) continue
+                if (DataStore.autoSplitChina && (!rule.enabled || rule.outbound != -1L)) {
                     rule.enabled = true
+                    rule.outbound = -1L
+                    SagerDatabase.rulesDao.updateRule(rule)
+                    changed = true
+                }
+            }
+            // Also disable surprise default ads/quic blocks from earlier fork builds.
+            for (rule in rules) {
+                val isAds = rule.domains.contains("geosite:category-ads-all")
+                val isQuic = rule.network == "udp" && rule.port == "443" && rule.outbound == -2L
+                if ((isAds || isQuic) && rule.enabled) {
+                    rule.enabled = false
                     SagerDatabase.rulesDao.updateRule(rule)
                     changed = true
                 }
             }
             if (changed) {
-                Logs.w("Migrated: enabled geosite:cn / geoip:cn for auto China split")
+                Logs.w("Migrated: CN split enabled; optional ads/quic left off by default")
             }
         }
 
-        syncChinaSplitRules(DataStore.autoSplitChina)
+        syncChinaSplitRules(DataStore.autoSplitChina, notifyUi = false)
     }
 
-    /** Enable/disable CN domain+IP bypass rules to match the auto-split toggle. */
-    suspend fun syncChinaSplitRules(enabled: Boolean) {
+    /**
+     * Enable/disable CN domain+IP bypass rules.
+     * @param notifyUi when false (system path), do not notify RuleListeners → no needReload snackbar.
+     */
+    suspend fun syncChinaSplitRules(enabled: Boolean, notifyUi: Boolean = true) {
         val rules = SagerDatabase.rulesDao.allRules()
         var hasGeosite = false
         var hasGeoip = false
         for (rule in rules) {
-            val isGeosite = rule.domains.trim() == "geosite:cn" ||
-                rule.domains.split('\n', ',').any { it.trim() == "geosite:cn" }
-            val isGeoip = rule.ip.trim() == "geoip:cn" ||
-                rule.ip.split('\n', ',').any { it.trim() == "geoip:cn" }
+            val isGeosite = ruleHasToken(rule.domains, "geosite:cn")
+            val isGeoip = ruleHasToken(rule.ip, "geoip:cn")
             if (!isGeosite && !isGeoip) continue
             if (isGeosite) hasGeosite = true
             if (isGeoip) hasGeoip = true
             if (rule.enabled != enabled || rule.outbound != -1L) {
                 rule.enabled = enabled
                 rule.outbound = -1L
-                updateRule(rule)
+                updateRule(rule, post = notifyUi)
             }
         }
         if (enabled) {
@@ -249,7 +263,8 @@ object ProfileManager {
                         domains = "geosite:cn",
                         outbound = -1,
                         enabled = true,
-                    )
+                    ),
+                    post = notifyUi,
                 )
             }
             if (!hasGeoip) {
@@ -259,38 +274,53 @@ object ProfileManager {
                         ip = "geoip:cn",
                         outbound = -1,
                         enabled = true,
-                    )
+                    ),
+                    post = notifyUi,
                 )
             }
         }
     }
 
+    private fun isChinaSplitRule(rule: RuleEntity): Boolean {
+        return ruleHasToken(rule.domains, "geosite:cn") || ruleHasToken(rule.ip, "geoip:cn")
+    }
+
+    private fun ruleHasToken(field: String, token: String): Boolean {
+        if (field.isBlank()) return false
+        if (field.trim() == token) return true
+        return field.split('\n', ',', ' ', '\t').any { it.trim() == token }
+    }
+
     private suspend fun seedBuiltInRules() {
-        // Optional helpers — enabled so a fresh install works out of the box.
+        // Optional templates only — OFF by default (user can enable in Route).
+        // Enabling ads/quic on fresh install caused unexpected blocking / flaky starts.
         createRule(
             RuleEntity(
                 name = app.getString(R.string.route_opt_block_quic),
                 port = "443",
                 network = "udp",
                 outbound = -2,
-                enabled = true,
-            )
+                enabled = false,
+            ),
+            post = false,
         )
         createRule(
             RuleEntity(
                 name = app.getString(R.string.route_opt_block_ads),
                 domains = "geosite:category-ads-all",
                 outbound = -2,
-                enabled = true,
-            )
+                enabled = false,
+            ),
+            post = false,
         )
 
-        val fuckedCountry = mutableListOf("cn:中国")
+        // Always seed China split ON for Chinese locale installs; also for others as cn.
+        val countries = mutableListOf("cn:中国")
         if (Locale.getDefault().country != Locale.CHINA.country) {
-            fuckedCountry += "ir:Iran"
-            fuckedCountry += "ru:Russia"
+            countries += "ir:Iran"
+            countries += "ru:Russia"
         }
-        for (c in fuckedCountry) {
+        for (c in countries) {
             val country = c.substringBefore(":")
             val displayCountry = c.substringAfter(":")
             if (country == "cn") {
@@ -301,27 +331,29 @@ object ProfileManager {
                         outbound = 0,
                         enabled = true,
                     ),
-                    false
+                    post = false,
                 )
             }
-            // Domestic domains / IPs → direct; foreign → proxy (default final).
+            // Domestic domains / IPs → direct; foreign → proxy (route.final).
+            // Only CN is ON by default (autoSplitChina). Other country templates stay off.
+            val enabled = country == "cn" && DataStore.autoSplitChina
             createRule(
                 RuleEntity(
                     name = app.getString(R.string.route_bypass_domain, displayCountry),
                     domains = "geosite:$country",
                     outbound = -1,
-                    enabled = true,
+                    enabled = enabled,
                 ),
-                false
+                post = false,
             )
             createRule(
                 RuleEntity(
                     name = app.getString(R.string.route_bypass_ip, displayCountry),
                     ip = "geoip:$country",
                     outbound = -1,
-                    enabled = true,
+                    enabled = enabled,
                 ),
-                false
+                post = false,
             )
         }
     }
