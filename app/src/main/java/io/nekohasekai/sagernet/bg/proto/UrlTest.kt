@@ -6,7 +6,7 @@ import io.nekohasekai.sagernet.database.ProxyEntity
 class UrlTest {
 
     companion object {
-        const val TEST_TIMEOUT_MS = 5000
+        const val TEST_TIMEOUT_MS = 3000
     }
 
     val link = DataStore.connectionTestURL

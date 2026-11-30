@@ -779,13 +779,13 @@ class ConfigurationFragment @JvmOverloads constructor(
                                         SagerNet.underlyingNetwork?.socketFactory?.createSocket()
                                             ?: Socket()
                                     try {
-                                        socket.soTimeout = 3000
+                                        socket.soTimeout = UrlTest.TEST_TIMEOUT_MS
                                         socket.bind(InetSocketAddress(0))
                                         val start = SystemClock.elapsedRealtime()
                                         socket.connect(
                                             InetSocketAddress(
                                                 address, profile.requireBean().serverPort
-                                            ), 3000
+                                            ), UrlTest.TEST_TIMEOUT_MS
                                         )
                                         if (!isActive) break
                                         profile.status = 1
@@ -844,10 +844,20 @@ class ConfigurationFragment @JvmOverloads constructor(
             runOnMainDispatcher {
                 notification.updateNotification(proxyN, proxyN, true)
                 DataStore.runningTest = false
+                maybeReorderByDelayAfterTest(group.id)
                 if (isAdded) {
                     snackbar("${getString(R.string.connection_test_tcp_ping)} · $proxyN").show()
                 }
             }
+        }
+    }
+
+    /** If group order is BY_DELAY, reload list so latency order updates after a test finishes. */
+    private fun maybeReorderByDelayAfterTest(groupId: Long) {
+        val fragment = adapter.groupFragments[groupId] ?: getCurrentGroupFragment() ?: return
+        val g = fragment.proxyGroup
+        if (g.id == groupId && g.order == GroupOrder.BY_DELAY) {
+            fragment.adapter?.reloadProfiles()
         }
     }
 
@@ -917,7 +927,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
                         try {
                             val result = withTimeoutOrNull(
-                                UrlTest.TEST_TIMEOUT_MS * 2L + 2500L
+                                UrlTest.TEST_TIMEOUT_MS.toLong()
                             ) {
                                 if (testInBgProcess) {
                                     mainActivity!!.urlTestProfile(
@@ -955,6 +965,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             runOnMainDispatcher {
                 notification.updateNotification(proxyN, proxyN, true)
                 DataStore.runningTest = false
+                maybeReorderByDelayAfterTest(group.id)
                 if (isAdded) {
                     snackbar("${getString(R.string.connection_test)} · $proxyN").show()
                 }
