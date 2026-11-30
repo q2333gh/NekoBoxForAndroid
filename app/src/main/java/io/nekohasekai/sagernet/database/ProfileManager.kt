@@ -217,22 +217,53 @@ object ProfileManager {
                     changed = true
                 }
             }
-            // Also disable surprise default ads/quic blocks from earlier fork builds.
+            // Keep optional QUIC block off by default (can break some sites).
             for (rule in rules) {
-                val isAds = rule.domains.contains("geosite:category-ads-all")
                 val isQuic = rule.network == "udp" && rule.port == "443" && rule.outbound == -2L
-                if ((isAds || isQuic) && rule.enabled) {
+                if (isQuic && rule.enabled) {
                     rule.enabled = false
                     SagerDatabase.rulesDao.updateRule(rule)
                     changed = true
                 }
             }
             if (changed) {
-                Logs.w("Migrated: CN split enabled; optional ads/quic left off by default")
+                Logs.w("Migrated: CN split enabled; optional QUIC left off by default")
             }
         }
 
+        // One-shot: turn on Block ADs (geosite:category-ads-all → block).
+        if (!DataStore.adsBlockMigrated) {
+            DataStore.adsBlockMigrated = true
+            ensureAdsBlockRule(enabled = true, notifyUi = false)
+        }
+
         syncChinaSplitRules(DataStore.autoSplitChina, notifyUi = false)
+    }
+
+    /** Ensure ads-block rule exists and matches [enabled]. */
+    private suspend fun ensureAdsBlockRule(enabled: Boolean, notifyUi: Boolean) {
+        val rules = SagerDatabase.rulesDao.allRules()
+        var found = false
+        for (rule in rules) {
+            if (!rule.domains.contains("geosite:category-ads-all")) continue
+            found = true
+            if (rule.enabled != enabled || rule.outbound != -2L) {
+                rule.enabled = enabled
+                rule.outbound = -2L
+                updateRule(rule, post = notifyUi)
+            }
+        }
+        if (!found) {
+            createRule(
+                RuleEntity(
+                    name = app.getString(R.string.route_opt_block_ads),
+                    domains = "geosite:category-ads-all",
+                    outbound = -2,
+                    enabled = enabled,
+                ),
+                post = notifyUi,
+            )
+        }
     }
 
     /**
@@ -292,8 +323,7 @@ object ProfileManager {
     }
 
     private suspend fun seedBuiltInRules() {
-        // Optional templates only — OFF by default (user can enable in Route).
-        // Enabling ads/quic on fresh install caused unexpected blocking / flaky starts.
+        // QUIC block stays optional/off — can break some sites.
         createRule(
             RuleEntity(
                 name = app.getString(R.string.route_opt_block_quic),
@@ -304,12 +334,13 @@ object ProfileManager {
             ),
             post = false,
         )
+        // Ads block ON by default (geosite category → block outbound).
         createRule(
             RuleEntity(
                 name = app.getString(R.string.route_opt_block_ads),
                 domains = "geosite:category-ads-all",
                 outbound = -2,
-                enabled = false,
+                enabled = true,
             ),
             post = false,
         )

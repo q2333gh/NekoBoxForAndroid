@@ -254,8 +254,10 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var subscriptionAutoUpdateDelay by profileCacheStore.stringToInt(Key.SUBSCRIPTION_AUTO_UPDATE_DELAY) { 360 }
 
     var rulesFirstCreate by profileCacheStore.boolean("rulesFirstCreate")
-    /** One-shot migration for default CN split + quiet ads/quic defaults. */
+    /** One-shot migration for default CN split + quiet quic defaults. */
     var chinaSplitMigrated by profileCacheStore.boolean("chinaSplitMigratedV2")
+    /** One-shot: enable geosite ads-block rule by default. */
+    var adsBlockMigrated by profileCacheStore.boolean("adsBlockMigratedV1")
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
     }
