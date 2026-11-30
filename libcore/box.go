@@ -16,11 +16,9 @@ import (
 	"github.com/matsuridayo/libneko/speedtest"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/boxapi"
-	"github.com/sagernet/sing-box/experimental/libbox/platform"
 	"github.com/sagernet/sing-box/protocol/group"
 
 	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/common/conntrack"
 	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/constant"
 	sblog "github.com/sagernet/sing-box/log"
@@ -60,18 +58,31 @@ func VersionBox() string {
 }
 
 func ResetAllConnections(system bool) {
-	if system {
-		conntrack.Close()
-		log.Println("Reset system connections done")
-	} else {
-		log.Println("TODO: Reset user connections")
+	instance := mainInstance
+	if instance == nil {
+		log.Println("no main instance")
+		return
 	}
+	if manager := instance.connectionManager(); manager != nil {
+		manager.CloseAll()
+		log.Println("Reset all connections done")
+	} else {
+		log.Println("connection manager not available")
+	}
+}
+
+func (b *BoxInstance) connectionManager() adapter.ConnectionManager {
+	if b == nil || b.ctx == nil {
+		return nil
+	}
+	return service.FromContext[adapter.ConnectionManager](b.ctx)
 }
 
 type BoxInstance struct {
 	access sync.Mutex
 
 	*box.Box
+	ctx    context.Context
 	cancel context.CancelFunc
 	state  int
 
@@ -107,9 +118,10 @@ func newSingBoxInstance(config string, localTransport LocalDNSTransport, platfor
 	ctx = box.Context(ctx,
 		nekoboxAndroidInboundRegistry(), nekoboxAndroidOutboundRegistry(), nekoboxAndroidEndpointRegistry(),
 		nekoboxAndroidDNSTransportRegistry(localTransport), nekoboxAndroidServiceRegistry(),
+		nekoboxAndroidCertificateProviderRegistry(),
 	)
 	ctx = service.ContextWithDefaultRegistry(ctx)
-	service.MustRegister[platform.Interface](ctx, boxPlatformInterfaceInstance)
+	service.MustRegister[adapter.PlatformInterface](ctx, boxPlatformInterfaceInstance)
 
 	// parse options
 	var options option.Options
@@ -131,6 +143,7 @@ func newSingBoxInstance(config string, localTransport LocalDNSTransport, platfor
 
 	b = &BoxInstance{
 		Box:          instance,
+		ctx:          ctx,
 		cancel:       cancel,
 		pauseManager: service.FromContext[pause.Manager](ctx),
 	}

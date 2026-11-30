@@ -71,6 +71,10 @@ jobs:
           echo "ndk.dir=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> local.properties
           chmod +x run
           find buildScript libcore -name '*.sh' -exec chmod +x {} +
+          # Clone sibling deps (../../sing-box, ../../libneko) required by libcore go.mod replace
+          bash buildScript/lib/core/get_source.sh
+          test -d ../sing-box
+          test -d ../libneko
           ./run lib core
 
       - name: Upload libcore.aar
