@@ -133,6 +133,8 @@ jobs:
           KEYSTORE_PASS: android
           ALIAS_NAME: androiddebugkey
           ALIAS_PASS: android
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
