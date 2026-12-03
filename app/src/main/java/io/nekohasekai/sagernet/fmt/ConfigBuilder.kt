@@ -141,7 +141,7 @@ fun buildConfig(
     val enableDnsRouting = DataStore.enableDnsRouting
     val useFakeDns = DataStore.enableFakeDns && !forTest
     val needSniff = DataStore.trafficSniffing > 0
-    val needSniffOverride = DataStore.trafficSniffing == 2
+    // sniff_override_destination was removed with legacy inbound fields in 1.13
     val externalIndexMap = ArrayList<IndexEntity>()
     val ipv6Mode = if (forTest) IPv6Mode.ENABLE else DataStore.ipv6Mode
 
@@ -177,7 +177,7 @@ fun buildConfig(
         dns = DNSOptions().apply {
             servers = mutableListOf()
             rules = mutableListOf()
-            independent_cache = true
+            // independent_cache removed/deprecated in sing-box 1.14
         }
 
         fun autoDnsDomainStrategy(s: String): String? {
@@ -204,24 +204,15 @@ fun buildConfig(
                     TunImplementation.SYSTEM -> "system"
                     else -> "mixed"
                 }
-                endpoint_independent_nat = true
                 mtu = DataStore.mtu
-                domain_strategy = genDomainStrategy(DataStore.resolveDestination)
-                sniff = needSniff
-                sniff_override_destination = needSniffOverride
-                when (ipv6Mode) {
-                    IPv6Mode.DISABLE -> {
-                        inet4_address = listOf(VpnService.PRIVATE_VLAN4_CLIENT + "/28")
-                    }
-
-                    IPv6Mode.ONLY -> {
-                        inet6_address = listOf(VpnService.PRIVATE_VLAN6_CLIENT + "/126")
-                    }
-
-                    else -> {
-                        inet4_address = listOf(VpnService.PRIVATE_VLAN4_CLIENT + "/28")
-                        inet6_address = listOf(VpnService.PRIVATE_VLAN6_CLIENT + "/126")
-                    }
+                // sniff / domain_strategy moved to route rule actions (removed from inbound in 1.13)
+                address = when (ipv6Mode) {
+                    IPv6Mode.DISABLE -> listOf(VpnService.PRIVATE_VLAN4_CLIENT + "/28")
+                    IPv6Mode.ONLY -> listOf(VpnService.PRIVATE_VLAN6_CLIENT + "/126")
+                    else -> listOf(
+                        VpnService.PRIVATE_VLAN4_CLIENT + "/28",
+                        VpnService.PRIVATE_VLAN6_CLIENT + "/126",
+                    )
                 }
             })
             inbounds.add(Inbound_MixedOptions().apply {
@@ -229,9 +220,6 @@ fun buildConfig(
                 tag = TAG_MIXED
                 listen = bind
                 listen_port = DataStore.mixedPort
-                domain_strategy = genDomainStrategy(DataStore.resolveDestination)
-                sniff = needSniff
-                sniff_override_destination = needSniffOverride
             })
         }
 
@@ -244,7 +232,11 @@ fun buildConfig(
             auto_detect_interface = true
             rules = mutableListOf()
             rule_set = mutableListOf()
-            if (!forTest) final_ = TAG_PROXY
+            if (!forTest) {
+                final_ = TAG_PROXY
+                // replaces legacy DNS rule outbound:any (removed path in 1.14)
+                default_domain_resolver = "dns-direct"
+            }
         }
 
         // returns outbound tag
@@ -570,9 +562,10 @@ fun buildConfig(
                     }
 
                     -2L -> {
+                        // rcode:// DNS servers removed in 1.14 → predefined action
                         userDNSRuleList += makeDnsRuleObj().apply {
-                            server = "dns-block"
-                            disable_cache = true
+                            action = "predefined"
+                            rcode = "NOERROR"
                         }
                     }
                 }
@@ -645,43 +638,49 @@ fun buildConfig(
             }
         }
 
-        dns.servers.add(DNSServerOptions().apply {
-            address = "rcode://success"
-            tag = "dns-block"
-        })
+        dns.servers.add(
+            SingBoxOptionsUtil.buildDNSServer("local", tag = "dns-local", detour = TAG_DIRECT)
+        )
 
-        dns.servers.add(DNSServerOptions().apply {
-            address = "local"
-            tag = "dns-local"
-            detour = TAG_DIRECT
-        })
+        val directDnsStrategy = autoDnsDomainStrategy(SingBoxOptionsUtil.domainStrategy("dns-direct"))
+        val remoteDnsStrategy = autoDnsDomainStrategy(SingBoxOptionsUtil.domainStrategy("dns-remote"))
 
         directDNS.firstOrNull().let {
-            dns.servers.add(DNSServerOptions().apply {
-                address = it ?: throw Exception("No direct DNS, check your settings!")
-                tag = "dns-direct"
-                detour = TAG_DIRECT
-                address_resolver = "dns-local"
-                strategy = autoDnsDomainStrategy(SingBoxOptionsUtil.domainStrategy(tag))
-            })
+            dns.servers.add(
+                SingBoxOptionsUtil.buildDNSServer(
+                    it ?: throw Exception("No direct DNS, check your settings!"),
+                    tag = "dns-direct",
+                    detour = TAG_DIRECT,
+                    domainResolver = "dns-local",
+                )
+            )
         }
 
         remoteDns.firstOrNull().let {
             // Always use direct DNS for urlTest
-            if (!forTest) dns.servers.add(DNSServerOptions().apply {
-                address = it ?: throw Exception("No remote DNS, check your settings!")
-                tag = "dns-remote"
-                address_resolver = "dns-direct"
-                strategy = autoDnsDomainStrategy(SingBoxOptionsUtil.domainStrategy(tag))
-            })
+            if (!forTest) dns.servers.add(
+                SingBoxOptionsUtil.buildDNSServer(
+                    it ?: throw Exception("No remote DNS, check your settings!"),
+                    tag = "dns-remote",
+                    domainResolver = "dns-direct",
+                )
+            )
         }
 
         dns.final_ = if (forTest) "dns-direct" else "dns-remote"
+        // per-server strategy moved to dns.strategy / DNS rules in 1.12+
+        dns.strategy = if (forTest) directDnsStrategy else remoteDnsStrategy
 
         // dns object user rules
         if (enableDnsRouting) {
             userDNSRuleList.forEach {
-                if (!it.checkEmpty()) dns.rules.add(it)
+                if (!it.checkEmpty()) {
+                    when (it.server) {
+                        "dns-direct" -> if (!directDnsStrategy.isNullOrBlank()) it.strategy = directDnsStrategy
+                        "dns-remote" -> if (!remoteDnsStrategy.isNullOrBlank()) it.strategy = remoteDnsStrategy
+                    }
+                    dns.rules.add(it)
+                }
             }
         }
 
@@ -697,6 +696,25 @@ fun buildConfig(
                 port = listOf(53)
                 action = "hijack-dns"
             })
+            // sniff / resolve as route actions (legacy inbound fields removed in 1.13)
+            val sniffInbounds = mutableListOf<String>().apply {
+                if (isVPN) add("tun-in")
+                add(TAG_MIXED)
+            }
+            if (needSniff) {
+                route.rules.add(0, Rule_DefaultOptions().apply {
+                    inbound = sniffInbounds
+                    action = "sniff"
+                })
+            }
+            val resolveStrategy = genDomainStrategy(DataStore.resolveDestination)
+            if (resolveStrategy.isNotBlank()) {
+                route.rules.add(0, Rule_DefaultOptions().apply {
+                    inbound = sniffInbounds
+                    action = "resolve"
+                    strategy = resolveStrategy
+                })
+            }
             if (DataStore.bypassLanInCore) {
                 route.rules.add(Rule_DefaultOptions().apply {
                     outbound = TAG_BYPASS
@@ -709,34 +727,27 @@ fun buildConfig(
                 source_ip_cidr = listOf("224.0.0.0/3", "ff00::/8")
                 action = "reject"
             })
-            // FakeDNS obj
+            // FakeDNS: top-level dns.fakeip removed in 1.14 → type=fakeip server
             if (useFakeDns) {
-                dns.fakeip = DNSFakeIPOptions().apply {
-                    enabled = true
+                dns.servers.add(DNSServerOptions().apply {
+                    type = "fakeip"
+                    tag = "dns-fake"
                     inet4_range = "198.18.0.0/15"
                     inet6_range = "fc00::/18"
-                }
-                dns.servers.add(DNSServerOptions().apply {
-                    address = "fakeip"
-                    tag = "dns-fake"
-                    strategy = "ipv4_only"
                 })
                 dns.rules.add(DNSRule_DefaultOptions().apply {
                     inbound = listOf("tun-in")
                     server = "dns-fake"
+                    strategy = "ipv4_only"
                     disable_cache = true
                 })
             }
-            // avoid loopback
-            dns.rules.add(0, DNSRule_DefaultOptions().apply {
-                outbound = mutableListOf("any")
-                server = "dns-direct"
-            })
             // force bypass (always top DNS rule)
             if (domainListDNSDirectForce.isNotEmpty()) {
                 dns.rules.add(0, DNSRule_DefaultOptions().apply {
                     makeSingBoxRule(domainListDNSDirectForce.toHashSet().toList())
                     server = "dns-direct"
+                    if (!directDnsStrategy.isNullOrBlank()) strategy = directDnsStrategy
                 })
             }
         }
