@@ -466,6 +466,8 @@
     <string name="protocol_version">协议版本</string>
     <string name="share_subscription">分享订阅</string>
     <string name="show_group_in_notification">在通知中显示组名</string>
+    <string name="hide_service_notification">隐藏前台服务通知</string>
+    <string name="hide_service_notification_sum">保持后台运行，仅使用极简静默通知，并且不申请通知权限（重启服务后生效）</string>
     <string name="reset_connections">重置连接</string>
     <string name="remove_duplicate">删除重复的服务器</string>
     <string name="tls_camouflage_settings">TLS 伪装设置</string>

@@ -56,6 +56,7 @@ class ServiceNotification(
     var listenPostSpeed = true
 
     suspend fun postNotificationSpeedUpdate(stats: SpeedDisplayData) {
+        if (hidden) return
         useBuilder {
             if (showDirectSpeed) {
                 val speedDetail = (service as Context).getString(
@@ -95,6 +96,7 @@ class ServiceNotification(
     }
 
     suspend fun postNotificationTitle(newTitle: String) {
+        if (hidden) return
         useBuilder {
             it.setContentTitle(newTitle)
         }
@@ -102,6 +104,7 @@ class ServiceNotification(
     }
 
     suspend fun postNotificationWakeLockStatus(acquired: Boolean) {
+        if (hidden) return
         updateActions()
         useBuilder {
             it.priority =
@@ -111,16 +114,24 @@ class ServiceNotification(
     }
 
     private val showDirectSpeed = DataStore.showDirectSpeed
+    private val hidden = DataStore.hideServiceNotification
 
-    private val builder = NotificationCompat.Builder(service as Context, channel)
-        .setWhen(0)
-        .setTicker(service.getString(R.string.forward_success))
-        .setContentTitle(title)
-        .setOnlyAlertOnce(true)
-        .setContentIntent(SagerNet.configureIntent(service))
-        .setSmallIcon(R.drawable.ic_service_active)
-        .setCategory(NotificationCompat.CATEGORY_SERVICE)
-        .setPriority(if (visible) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MIN)
+    private val builder = NotificationCompat.Builder(service as Context, channel).apply {
+        setWhen(0)
+        setOnlyAlertOnce(true)
+        setContentIntent(SagerNet.configureIntent(service))
+        setSmallIcon(R.drawable.ic_service_active)
+        setCategory(NotificationCompat.CATEGORY_SERVICE)
+        if (hidden) {
+            setSilent(true)
+            setContentTitle("")
+            setPriority(NotificationCompat.PRIORITY_MIN)
+        } else {
+            setTicker(service.getString(R.string.forward_success))
+            setContentTitle(title)
+            setPriority(if (visible) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MIN)
+        }
+    }
 
     private val buildLock = Mutex()
 
@@ -149,6 +160,7 @@ class ServiceNotification(
     }
 
     private suspend fun updateActions() {
+        if (hidden) return
         service as Context
         useBuilder {
             it.clearActions()
@@ -206,6 +218,7 @@ class ServiceNotification(
         }
 
     private suspend fun update() = useBuilder {
+        if (hidden) return@useBuilder
         NotificationManagerCompat.from(service as Service).notify(notificationId, it.build())
     }
 

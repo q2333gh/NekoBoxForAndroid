@@ -65,7 +65,10 @@ class VpnService : BaseVpnService(),
     override val data = BaseService.Data(this)
     override val tag = "SagerNetVpnService"
     override fun createNotification(profileName: String) =
-        ServiceNotification(this, profileName, "service-vpn")
+        ServiceNotification(
+            this, profileName,
+            if (DataStore.hideServiceNotification) "service-vpn-silent" else "service-vpn"
+        )
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (DataStore.serviceMode == Key.MODE_VPN) {

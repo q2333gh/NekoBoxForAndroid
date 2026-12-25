@@ -183,6 +183,26 @@ class SagerNet : Application(),
                             application.getText(R.string.service_proxy),
                             NotificationManager.IMPORTANCE_LOW
                         ), NotificationChannel(
+                            "service-vpn-silent",
+                            application.getText(R.string.service_vpn),
+                            if (Build.VERSION.SDK_INT >= 28) NotificationManager.IMPORTANCE_MIN
+                            else NotificationManager.IMPORTANCE_LOW
+                        ).apply {
+                            setSound(null, null)
+                            enableVibration(false)
+                            setShowBadge(false)
+                            lockscreenVisibility = Notification.VISIBILITY_SECRET
+                        }, NotificationChannel(
+                            "service-proxy-silent",
+                            application.getText(R.string.service_proxy),
+                            if (Build.VERSION.SDK_INT >= 28) NotificationManager.IMPORTANCE_MIN
+                            else NotificationManager.IMPORTANCE_LOW
+                        ).apply {
+                            setSound(null, null)
+                            enableVibration(false)
+                            setShowBadge(false)
+                            lockscreenVisibility = Notification.VISIBILITY_SECRET
+                        }, NotificationChannel(
                             "service-subscription",
                             application.getText(R.string.service_subscription),
                             NotificationManager.IMPORTANCE_DEFAULT

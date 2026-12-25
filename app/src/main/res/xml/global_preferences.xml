@@ -67,6 +67,11 @@
             app:key="showGroupInNotification"
             app:title="@string/show_group_in_notification" />
         <SwitchPreference
+            android:defaultValue="true"
+            app:key="hideServiceNotification"
+            app:summary="@string/hide_service_notification_sum"
+            app:title="@string/hide_service_notification" />
+        <SwitchPreference
             app:icon="@drawable/ic_baseline_center_focus_weak_24"
             app:key="alwaysShowAddress"
             app:summary="@string/always_show_address_sum"

@@ -105,8 +105,8 @@ class MainActivity : ThemedActivity(),
 
         refreshNavMenu(DataStore.enableClashAPI)
 
-        // sdk 33 notification
-        if (Build.VERSION.SDK_INT >= 33) {
+        // sdk 33 notification (skip when service notification is hidden)
+        if (Build.VERSION.SDK_INT >= 33 && !DataStore.hideServiceNotification) {
             val checkPermission =
                 ContextCompat.checkSelfPermission(this@MainActivity, POST_NOTIFICATIONS)
             if (checkPermission != PackageManager.PERMISSION_GRANTED) {
