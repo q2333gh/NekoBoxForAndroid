@@ -75,6 +75,8 @@ jobs:
           KEYSTORE_PASS: android
           ALIAS_NAME: androiddebugkey
           ALIAS_PASS: android
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           echo "ndk.dir=${ANDROID_HOME}/ndk/25.0.8775105" >> local.properties
@@ -147,6 +149,8 @@ jobs:
           KEYSTORE_PASS: android
           ALIAS_NAME: androiddebugkey
           ALIAS_PASS: android
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           echo "ndk.dir=${ANDROID_HOME}/ndk/25.0.8775105" >> local.properties
