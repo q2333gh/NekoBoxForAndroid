@@ -411,7 +411,8 @@ try {
         Assert ($st.Json.data.api_version -eq 1) "api_version != 1"
         Assert ($st.Json.data.service_state -eq 'Connected') "service_state=$($st.Json.data.service_state)"
         Assert ($st.Json.data.core_running -eq $true) "core_running != true"
-        Log "status: service=$($st.Json.data.service_state) core=$($st.Json.data.core_running) selected=$($st.Json.data.selected_profile_id)"
+        Assert ($st.Json.data.core_version -match 'sing-box: 1\.14\.0-neko-1') "unexpected core_version: $($st.Json.data.core_version)"
+        Log "status: service=$($st.Json.data.service_state) core=$($st.Json.data.core_running) selected=$($st.Json.data.selected_profile_id) version=$($st.Json.data.core_version -replace "`n", ' / ')"
 
         $script:tunBefore = Get-DeviceTunIdentity
         $script:pidBefore = Get-BgPid

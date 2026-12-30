@@ -329,8 +329,28 @@ public class SingBoxOptions {
 
     public static class DNSServerOptions extends SingBoxOption {
 
+        // sing-box 1.12+ typed DNS server (legacy address formats removed in 1.14)
+        public String type;
+
         public String tag;
 
+        public String server;
+
+        public Integer server_port;
+
+        public String path;
+
+        public String domain_resolver;
+
+        public String detour;
+
+        public String strategy;
+
+        public String inet4_range;
+
+        public String inet6_range;
+
+        // Legacy fields kept for reading old configs / custom JSON merge only
         public String address;
 
         public String address_resolver;
@@ -338,10 +358,6 @@ public class SingBoxOptions {
         public String address_strategy;
 
         public Long address_fallback_delay;
-
-        public String strategy;
-
-        public String detour;
 
     }
 
@@ -1062,6 +1078,9 @@ public class SingBoxOptions {
         public String default_interface;
 
         public Integer default_mark;
+
+        // sing-box 1.12+: replaces legacy DNS rule {"outbound":"any"}
+        public String default_domain_resolver;
 
     }
 
@@ -2803,6 +2822,9 @@ public class SingBoxOptions {
 
         public Integer mtu;
 
+        // sing-box 1.10+: merged address (inet4_address/inet6_address deprecated)
+        public List<String> address;
+
         // Generate note: Listable
         public List<String> inet4_address;
 
@@ -4456,6 +4478,11 @@ public class SingBoxOptions {
 
         public String outbound;
 
+        // sniff / resolve action fields (sing-box 1.11+)
+        public String timeout;
+
+        public String strategy;
+
     }
 
     public static class DNSRule_DefaultOptions extends DNSRule {
@@ -4528,7 +4555,13 @@ public class SingBoxOptions {
 
         public Boolean invert;
 
+        public String action;
+
         public String server;
+
+        public String rcode;
+
+        public String strategy;
 
         public Boolean disable_cache;
 
