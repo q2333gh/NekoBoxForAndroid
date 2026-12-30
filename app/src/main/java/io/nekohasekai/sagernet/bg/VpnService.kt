@@ -10,13 +10,22 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import io.nekohasekai.sagernet.*
+import io.nekohasekai.sagernet.bg.proto.ProxyInstance
+import io.nekohasekai.sagernet.control.ControlServer
 import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.fmt.LOCALHOST
 import io.nekohasekai.sagernet.fmt.hysteria.HysteriaBean
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.ui.VpnRequestActivity
 import io.nekohasekai.sagernet.utils.Subnet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import android.net.VpnService as BaseVpnService
+
+class CoreReloadException(message: String, val needsRestore: Boolean) : Exception(message)
 
 class VpnService : BaseVpnService(),
     BaseService.Interface {
@@ -35,7 +44,17 @@ class VpnService : BaseVpnService(),
 
     private var metered = false
 
+    @Volatile
+    var reuseTunForNextOpen = false
+
+    private val coreReloadMutex = Mutex()
+
     override var upstreamInterfaceName: String? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ControlServer.start(applicationContext)
+    }
 
     override suspend fun startProcesses() {
         DataStore.vpnService = this
@@ -52,9 +71,56 @@ class VpnService : BaseVpnService(),
 
     @Suppress("EXPERIMENTAL_API_USAGE")
     override fun killProcesses() {
+        reuseTunForNextOpen = false
+        ControlServer.stop()
         conn?.close()
         conn = null
         super.killProcesses()
+    }
+
+    /**
+     * Rebuild the sing-box core from the current profile/rules and hot-swap it while
+     * keeping the existing VpnService and tun fd alive (no VPN teardown/rebuild).
+     */
+    suspend fun reloadCoreConfig(): Long = coreReloadMutex.withLock {
+        withContext(Dispatchers.Main.immediate) {
+            if (DataStore.serviceState != BaseService.State.Connected) {
+                throw CoreReloadException("service not connected (${DataStore.serviceState})", false)
+            }
+            val profile = SagerDatabase.proxyDao.getById(DataStore.selectedProxy)
+                ?: throw CoreReloadException("selected profile not found", false)
+
+            // 1) Build/load the new core instance while the old core is still running.
+            val newProxy = ProxyInstance(profile, this@VpnService)
+            try {
+                newProxy.init()
+            } catch (e: Throwable) {
+                runCatching { newProxy.close() }
+                throw CoreReloadException("config build failed: ${e.message ?: e.javaClass.simpleName}", false)
+            }
+
+            // 2) Close the old core only (VpnService/conn stays alive).
+            val oldProxy = data.proxy
+            if (oldProxy != null) {
+                runCatching { oldProxy.close() }.onFailure { Logs.w(it) }
+            }
+            data.proxy = null
+
+            // 3) Launch the new core reusing the existing tun fd.
+            reuseTunForNextOpen = true
+            val startedAt = android.os.SystemClock.elapsedRealtime()
+            try {
+                newProxy.processes = GuardedProcessPool { Logs.w(it) }
+                newProxy.launch()
+                reuseTunForNextOpen = false
+                data.proxy = newProxy
+                android.os.SystemClock.elapsedRealtime() - startedAt
+            } catch (e: Throwable) {
+                reuseTunForNextOpen = false
+                runCatching { newProxy.close() }.onFailure { Logs.w(it) }
+                throw CoreReloadException("core launch failed: ${e.message ?: e.javaClass.simpleName}", true)
+            }
+        }
     }
 
     override fun onBind(intent: Intent) = when (intent.action) {
@@ -71,6 +137,8 @@ class VpnService : BaseVpnService(),
         )
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // killProcesses() stops the server on stopRunner; ensure a fresh start re-arms it.
+        ControlServer.start(applicationContext)
         if (DataStore.serviceMode == Key.MODE_VPN) {
             if (prepare(this) != null) {
                 startActivity(
@@ -93,6 +161,13 @@ class VpnService : BaseVpnService(),
 //        Logs.d(tunOptionsJson)
 //        Logs.d(tunPlatformOptionsJson)
 //        val tunOptions = JSONObject(tunOptionsJson)
+
+        if (reuseTunForNextOpen) {
+            reuseTunForNextOpen = false
+            val existing = conn ?: throw NullConnectionException()
+            Logs.d("reloadCore: reusing existing tun fd")
+            return existing.fd
+        }
 
         // address & route & MTU ...... use NB4A GUI config
         val builder = Builder().setConfigureIntent(SagerNet.configureIntent(this))
@@ -214,6 +289,7 @@ class VpnService : BaseVpnService(),
     override fun onRevoke() = stopRunner()
 
     override fun onDestroy() {
+        ControlServer.stop()
         DataStore.vpnService = null
         super.onDestroy()
         data.binder.close()
