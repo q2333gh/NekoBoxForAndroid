@@ -7,6 +7,10 @@ param(
     [string]$Proxy = '',
     [string]$SeedCfgDb = '',
     [string]$SeedNetDb = '',
+    [string]$Snapshot = 'nbx-e2e-base',
+    [switch]$ColdBoot,
+    [switch]$Fast,
+    [switch]$FullBuild,
     [switch]$SkipBuild,
     [switch]$SkipNbxBuild,
     [switch]$KeepRunning
@@ -140,14 +144,29 @@ function Wait-Until {
 function Ensure-Emulator {
     $devices = (& $adb devices) -join "`n"
     if ($devices -notmatch [regex]::Escape("$Serial`tdevice")) {
-        Log "Starting emulator AVD=$Avd ..."
+        $snapshotDir = Join-Path $env:USERPROFILE ".android\avd\$Avd.avd\snapshots\$Snapshot"
+        $useSnapshot = (-not $ColdBoot) -and (Test-Path (Join-Path $snapshotDir 'ram.bin'))
+        $emuArgs = @(
+            '-avd', $Avd, '-port', ($Serial -replace 'emulator-', ''),
+            '-no-audio', '-no-boot-anim', '-gpu', 'swiftshader_indirect', '-no-window',
+            '-no-snapshot-save'
+        )
+        if ($useSnapshot) {
+            # Read-only snapshot boot: fast boot, changes go to a temporary overlay and are discarded;
+            # the baseline snapshot/disk images are not rewritten (avoids ~2.5GB writes per run).
+            Log "Starting emulator AVD=$Avd from snapshot $Snapshot (read-only, no snapshot save) ..."
+            $emuArgs += @('-read-only', '-snapshot', $Snapshot, '-no-snapshot-update-time')
+        } else {
+            if (-not $ColdBoot) {
+                Log "Snapshot '$Snapshot' not found; cold-booting AVD=$Avd (snapshot save disabled) ..."
+            } else {
+                Log "Starting emulator AVD=$Avd (cold boot, snapshot save disabled) ..."
+            }
+            $emuArgs += @('-no-snapshot-load')
+        }
         $emuOut = Join-Path $artifactDir 'emulator.out'
         $emuErr = Join-Path $artifactDir 'emulator.err'
-        Start-Process -FilePath $emulatorExe -ArgumentList @(
-            '-avd', $Avd, '-port', ($Serial -replace 'emulator-', ''),
-            '-no-snapshot-load', '-no-audio', '-no-boot-anim',
-            '-gpu', 'swiftshader_indirect', '-no-window'
-        ) -RedirectStandardOutput $emuOut -RedirectStandardError $emuErr | Out-Null
+        Start-Process -FilePath $emulatorExe -ArgumentList $emuArgs -RedirectStandardOutput $emuOut -RedirectStandardError $emuErr | Out-Null
         $script:startedEmulator = $true
     } else {
         Log "Using existing emulator $Serial"
@@ -313,11 +332,33 @@ try {
         }
         Assert (Test-Path (Join-Path $repo 'app\libs\libcore.aar')) "app/libs/libcore.aar missing (download libcore-aar artifact first)"
         $gradleLog = Join-Path $artifactDir 'gradle.log'
+        $gradleArgs = @('app:assembleOssRelease', '--daemon', '--build-cache')
+        if ($FullBuild) {
+            Remove-Item Env:NBX_ONLY_ABI -ErrorAction SilentlyContinue
+            Remove-Item Env:nkmr_minify -ErrorAction SilentlyContinue
+        } else {
+            # Fast local iteration profile: x86_64 only, skip minify/shrink + lintVital.
+            # Release/CI still performs the full 4-ABI minified + lint build.
+            $env:NBX_ONLY_ABI = 'x86_64'
+            $env:nkmr_minify = '0'
+            $gradleArgs += @(
+                '-x', 'lintVitalAnalyzeOssRelease',
+                '-x', 'lintVitalReportOssRelease',
+                '-x', 'lintVitalOssRelease',
+                '-x', 'generateOssReleaseLintVitalReportModel'
+            )
+        }
         Push-Location $repo
         try {
-            & .\gradlew.bat app:assembleOssRelease --no-daemon 2>&1 | Tee-Object -FilePath $gradleLog | Select-Object -Last 20 | ForEach-Object { Log "$_" }
+            & .\gradlew.bat @gradleArgs 2>&1 | Tee-Object -FilePath $gradleLog | Select-Object -Last 20 | ForEach-Object { Log "$_" }
             Assert ($LASTEXITCODE -eq 0) "gradle assembleOssRelease failed"
-        } finally { Pop-Location }
+        } finally {
+            Pop-Location
+            if (-not $FullBuild) {
+                Remove-Item Env:NBX_ONLY_ABI -ErrorAction SilentlyContinue
+                Remove-Item Env:nkmr_minify -ErrorAction SilentlyContinue
+            }
+        }
         $script:apkPath = Get-ChildItem (Join-Path $repo 'app\build\outputs\apk\oss\release') -Filter '*-x86_64.apk' | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
         Assert (Test-Path $script:apkPath) "x86_64 APK not found after build"
         Log "APK: $script:apkPath ($((Get-Item $script:apkPath).Length) bytes)"
@@ -498,12 +539,16 @@ try {
         Log "selected node test: id=$($res[0].id) alive=$($res[0].alive) latency=$($res[0].latency_ms) error=$($res[0].error)"
         Assert ($res[0].alive -eq $true) "selected node test not alive"
 
-        $all = Invoke-NbxJson nodes test --all --concurrency 4 --timeout-ms 5000
-        $allRes = @($all.Json.data.results)
-        $liveCount = @($allRes | Where-Object { $_.alive -eq $true }).Count
-        Log "all nodes test: count=$($allRes.Count) live=$liveCount elapsed=$($all.Json.data.elapsed_ms)ms"
-        Assert ($allRes.Count -eq $profileCount) "all nodes test count mismatch"
-        Assert ($liveCount -ge 1) "no live nodes found"
+        if ($Fast) {
+            Log "Fast mode: skipped nodes test --all"
+        } else {
+            $all = Invoke-NbxJson nodes test --all --concurrency 4 --timeout-ms 5000
+            $allRes = @($all.Json.data.results)
+            $liveCount = @($allRes | Where-Object { $_.alive -eq $true }).Count
+            Log "all nodes test: count=$($allRes.Count) live=$liveCount elapsed=$($all.Json.data.elapsed_ms)ms"
+            Assert ($allRes.Count -eq $profileCount) "all nodes test count mismatch"
+            Assert ($liveCount -ge 1) "no live nodes found"
+        }
     }
 
     Step 'core-restart-keeps-tun' {
@@ -557,6 +602,9 @@ try {
         error = $script:errorMessage
         timestamp = $stamp
         avd = $Avd
+        snapshot = if ($ColdBoot) { 'cold' } else { $Snapshot }
+        fast = [bool]$Fast
+        full_build = [bool]$FullBuild
         artifact_dir = $artifactDir
         steps = $script:steps
         tun_identity = if ($script:tunBefore) { $script:tunBefore } else { '' }

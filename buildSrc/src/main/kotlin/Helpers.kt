@@ -170,10 +170,16 @@ fun Project.setupApp() {
             reset()
             isEnable = true
             isUniversalApk = false
-            include("armeabi-v7a")
-            include("arm64-v8a")
-            include("x86")
-            include("x86_64")
+            // Local emulator iteration can set NBX_ONLY_ABI=x86_64 to build only one split.
+            val onlyAbi = System.getenv("NBX_ONLY_ABI")?.trim()?.takeIf { it.isNotEmpty() }
+            if (onlyAbi != null) {
+                include(onlyAbi)
+            } else {
+                include("armeabi-v7a")
+                include("arm64-v8a")
+                include("x86")
+                include("x86_64")
+            }
         }
 
         flavorDimensions += "vendor"

@@ -26,7 +26,11 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File X:\t1_workspace\NekoBoxForAndroid\
 ```
 
 - 流水线自动完成：构建 APK + 构建 Rust `nbx` → 启动/等待 AVD `bgfreeze-a16` → `adb root` → 安装 APK → 配置测试环境/token → 以**非 root shell 用户**执行全部 API 测试 → 校验 `tun0`/PID 不变和分流结果 → 输出日志与结果摘要 → 清理模拟器
-- 常用参数：`-SkipBuild`（跳过编译）、`-KeepRunning`（测试后保留模拟器）、`-SkipNbxBuild`、`-NbxRepo <path>`
+- 默认从固定快照 `nbx-e2e-base` 以只读模式启动（`-read-only -snapshot nbx-e2e-base -no-snapshot-save -no-snapshot-update-time`）：启动约 4 秒，测试改动进入临时 overlay，退出即丢弃；**禁止自动保存/重写大快照（避免每次数 GB SSD 写入）**
+- 默认本地快速构建：Gradle daemon + build cache + `NBX_ONLY_ABI=x86_64` + `nkmr_minify=0` + 跳过 lintVital；`-FullBuild` 强制完整 4 ABI + minify + lint
+- 常用参数：`-Fast`（跳过 `nodes test --all`，迭代用）、`-FullBuild`、`-ColdBoot`、`-Snapshot <name>`、`-SkipBuild`、`-SkipNbxBuild`、`-KeepRunning`、`-NbxRepo <path>`
+- 旧快照已清理，只保留 `nbx-e2e-base`；除非明确要重建，不要删除该快照
+- 快照基准：`C:\Users\12531\.android\avd\bgfreeze-a16.avd\snapshots\nbx-e2e-base`（已装 NekoBox + 已导入 profile + 已有 control token，VPN 停止状态）
 - 日志与结果输出到 `X:\t1_workspace\NekoBoxForAndroid\artifacts\emulator-e2e\`
 - 模拟器测试必须验证：API 鉴权、规则 apply 后热重载、`tun0` ifindex/地址和 App PID 不变、白名单强制代理、黑名单强制直连、冲突拒绝、节点并发测速、错误 token 被拒、非 root 控制
 - 任何改动手机侧代码后都必须跑该流水线；失败的步骤必须修复到流水线全绿
