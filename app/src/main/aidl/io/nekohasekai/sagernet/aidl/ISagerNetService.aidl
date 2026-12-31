@@ -16,4 +16,10 @@ interface ISagerNetService {
    * can be protect()'d without protect_path IPC).
    */
   int urlTestProfile(long profileId, String link, int timeout);
+
+  /**
+   * Read-only dump of the route rules currently loaded in the running sing-box
+   * Router, in actual matching order. Returns a JSON object {"rules":[...]}.
+   */
+  String effectiveRouteRules();
 }

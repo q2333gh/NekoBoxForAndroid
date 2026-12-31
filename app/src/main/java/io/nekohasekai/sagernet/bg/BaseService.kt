@@ -154,6 +154,14 @@ class BaseService {
             }
         }
 
+        override fun effectiveRouteRules(): String {
+            return try {
+                data?.proxy?.box?.routeRules() ?: "{\"rules\":[]}"
+            } catch (_: Throwable) {
+                "{\"rules\":[]}"
+            }
+        }
+
         /**
          * URL-test one profile inside the bg process.
          * When VPN is up, UI-process test sockets often miss protect() and get sucked

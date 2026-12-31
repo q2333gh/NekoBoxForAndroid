@@ -289,6 +289,10 @@ function Extract-Ip([string]$text) {
     return $null
 }
 
+function Get-UiXml {
+    return (Adb-Shell 'uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1; cat /sdcard/window_dump.xml' -AllowFail).Text
+}
+
 function Probe([string]$url, [string]$proxy) {
     $args = @('probe', $url)
     if ($proxy) { $args += @('--proxy', $proxy) }
@@ -553,6 +557,62 @@ try {
         $list = Invoke-NbxJson list
         Assert (@($list.Json.whitelist.domains) -contains 'myip.ipip.net') "whitelist entry lost after conflict"
         Assert (@($list.Json.blacklist.domains) -notcontains 'myip.ipip.net') "conflicting blacklist entry was added"
+    }
+
+    Step 'rules-overview-ui' {
+        Adb-Shell 'am start -n moe.nb4a/io.nekohasekai.sagernet.ui.MainActivity' | Out-Null
+        $size = (Adb-Shell 'wm size').Text
+        if ($size -match '(\d+)x(\d+)') {
+            $w = [int]$Matches[1]
+            $h = [int]$Matches[2]
+        } else {
+            $w = 1080
+            $h = 2400
+        }
+        Start-Sleep -Seconds 2
+        # Open navigation drawer via toolbar menu button (top-left).
+        Adb-Shell ("input tap {0} {1}" -f [int]($w * 0.07), [int]($h * 0.07)) | Out-Null
+        $drawerOk = Wait-Until -TimeoutSec 10 -Description 'rules overview menu item' -Condition {
+            return ((Get-UiXml) -match 'text="(Rules overview|规则总览)"')
+        } -SleepMs 500
+        if (-not $drawerOk) {
+            (Get-UiXml) | Out-File -FilePath (Join-Path $artifactDir 'ui-drawer-fail.xml') -Encoding utf8
+            throw "navigation drawer did not show Rules overview entry"
+        }
+        $xml = Get-UiXml
+        if ($xml -notmatch 'text="(?:Rules overview|规则总览)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"') {
+            (Get-UiXml) | Out-File -FilePath (Join-Path $artifactDir 'ui-drawer-bounds-fail.xml') -Encoding utf8
+            throw "Rules overview menu bounds not found"
+        }
+        $tx = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
+        $ty = [int](([int]$Matches[2] + [int]$Matches[4]) / 2)
+        Adb-Shell "input tap $tx $ty" | Out-Null
+        $overviewOk = Wait-Until -TimeoutSec 10 -Description 'rules overview top content' -Condition {
+            return ((Get-UiXml) -match 'Whitelist \(force proxy\)|白名单（强制代理）')
+        } -SleepMs 500
+        $xml = Get-UiXml
+        if (-not $overviewOk) {
+            $xml | Out-File -FilePath (Join-Path $artifactDir 'ui-overview-fail.xml') -Encoding utf8
+            throw "rules overview page did not open"
+        }
+        Assert ($xml -match 'Blacklist \(force direct\)|黑名单（强制直连）') "rules overview missing blacklist section"
+        Assert ($xml -match 'China direct / abroad proxy|国内直连 / 国外代理') "rules overview missing china split section"
+        Assert ($xml -match 'myip\.ipip\.net') "rules overview missing whitelist entry"
+        Assert ($xml -match 'checkip\.amazonaws\.com') "rules overview missing blacklist entry"
+        # Scroll to bottom to verify effective runtime order section (from AIDL -> bg box.routeRules()).
+        Adb-Shell ("input swipe {0} {1} {0} {2} 300" -f [int]($w / 2), [int]($h * 0.78), [int]($h * 0.22)) | Out-Null
+        Start-Sleep -Milliseconds 600
+        Adb-Shell ("input swipe {0} {1} {0} {2} 300" -f [int]($w / 2), [int]($h * 0.78), [int]($h * 0.22)) | Out-Null
+        Start-Sleep -Milliseconds 600
+        $xmlBottom = Get-UiXml
+        Assert ($xmlBottom -match 'Effective runtime order|实际生效顺序') "rules overview missing effective order section"
+        Assert ($xmlBottom -match 'Hijack DNS|劫持 DNS|hijack-dns') "rules overview effective order missing hijack-dns"
+        Assert ($xmlBottom -match 'port=53') "rules overview effective order missing built-in port=53 rule"
+        Adb-Shell ("screencap -p /sdcard/rule_overview.png") | Out-Null
+        & $adb -s $Serial pull /sdcard/rule_overview.png (Join-Path $artifactDir 'rule_overview.png') 2>&1 | Out-Null
+        $xml | Out-File -FilePath (Join-Path $artifactDir 'rule-overview-top.xml') -Encoding utf8
+        $xmlBottom | Out-File -FilePath (Join-Path $artifactDir 'rule-overview-bottom.xml') -Encoding utf8
+        Log "rules overview UI verified; screenshot=$(Join-Path $artifactDir 'rule_overview.png')"
     }
 
     Step 'nodes-list-and-live-test' {
