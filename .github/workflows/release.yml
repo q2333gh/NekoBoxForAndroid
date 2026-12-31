@@ -2,6 +2,7 @@ name: Release Build
 
 permissions:
   contents: write
+  actions: read
 
 on:
   workflow_dispatch:
@@ -10,16 +11,20 @@ on:
         description: "Release Tag"
         required: true
       publish:
-        description: "Publish: If want ignore"
+        description: "Publish: set y to skip GitHub Release publish (dry-run)"
         required: false
       play:
-        description: "Play: If want ignore"
+        description: "Play: set y to also build Play Bundle (AAB); default skip"
         required: false
 jobs:
   libcore:
     name: Native Build (LibCore)
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      ANDROID_SDK_ROOT: /home/runner/android-sdk
+      ANDROID_HOME: /home/runner/android-sdk
+      NDK_VERSION: 25.0.8775105
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,16 +38,54 @@ jobs:
         with:
           path: |
             app/libs/libcore.aar
-          key: ${{ hashFiles('.github/workflows/*', 'golang_status', 'libcore_status') }}
-      - name: Install Golang
+          key: libcore-${{ runner.os }}-${{ hashFiles('golang_status', 'libcore_status') }}
+      - name: Set up Go
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:
           go-version: "1.25.5"
+          cache: false
+      - name: Go build cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/bin
+            ~/go/pkg/mod
+          key: go-libcore-${{ runner.os }}-${{ hashFiles('libcore/**/*.go', 'libcore/go.mod', 'libcore/go.sum', 'buildScript/lib/core/get_source_env.sh', 'buildScript/lib/core/patches/**') }}
+          restore-keys: |
+            go-libcore-${{ runner.os }}-${{ hashFiles('libcore/go.mod', 'libcore/go.sum', 'buildScript/lib/core/get_source_env.sh', 'buildScript/lib/core/patches/**') }}-
+      - name: Install Android SDK / NDK
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT}"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+          curl -fsSL -o /tmp/cmdline.zip \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline.zip -d "$SDK_ROOT/cmdline-tools"
+          mv "$SDK_ROOT/cmdline-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+          SM="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SM" --licenses >/dev/null || true
+          "$SM" --install \
+            "ndk;${NDK_VERSION}" \
+            "platforms;android-35" \
+            "build-tools;35.0.1" \
+            "platform-tools"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "NDK=${SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "${SDK_ROOT}/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "${SDK_ROOT}/platform-tools" >> "$GITHUB_PATH"
       - name: Native Build
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+          echo "ndk.dir=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> local.properties
+          chmod +x run
+          find buildScript libcore -name '*.sh' -exec chmod +x {} +
+          # sing-box 1.14: clone sibling deps (../sing-box, ../libneko) required by libcore go.mod replace
           bash buildScript/lib/core/get_source.sh
           test -d ../sing-box
           test -d ../libneko
@@ -62,32 +105,53 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Try reuse APK from Build APK run for same commit
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-apk.yml --commit "$GITHUB_SHA" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty' || true)
+          if [ -n "$run_id" ]; then
+            echo "Checking Build APK run $run_id for reusable NekoBox-APKs artifact..."
+            mkdir -p apks-reused
+            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name NekoBox-APKs --dir apks-reused; then
+              count=$(find apks-reused -name '*.apk' | wc -l | tr -d ' ')
+              if [ "$count" -ge 1 ]; then
+                echo "Reused $count APK(s) from Build APK run $run_id"
+                echo "reused=true" >> "$GITHUB_OUTPUT"
+                echo "APK_DIR=$PWD/apks-reused" >> "$GITHUB_ENV"
+                exit 0
+              fi
+            fi
+            echo "Artifact unavailable; falling back to local Gradle build"
+            rm -rf apks-reused
+          else
+            echo "No successful Build APK run found for $GITHUB_SHA; building from source"
+          fi
+          echo "reused=false" >> "$GITHUB_OUTPUT"
       - name: Set up JDK 17
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-      - name: Golang Status
-        run: find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status
-      - name: Libcore Status
-        run: git ls-files libcore | xargs cat | sha1sum > libcore_status
-      - name: LibCore Cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/libs/libcore.aar
-          key: ${{ hashFiles('.github/workflows/*', 'golang_status', 'libcore_status') }}
       - name: Download libcore.aar
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/download-artifact@v4
         with:
           name: libcore-aar
           path: app/libs
       - name: Gradle cache
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/cache@v4
         with:
-          path: ~/.gradle
-          key: gradle-oss-${{ hashFiles('**/*.gradle.kts') }}
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-oss-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', '**/gradle-wrapper.properties') }}
       - name: Gradle Build
+        if: steps.reuse.outputs.reused != 'true'
         env:
           BUILD_PLUGIN: none
           KEYSTORE_PASS: android
@@ -96,18 +160,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           echo "ndk.dir=${ANDROID_HOME}/ndk/25.0.8775105" >> local.properties
           export LOCAL_PROPERTIES="${{ secrets.LOCAL_PROPERTIES }}"
           ./run init action gradle
-          ./gradlew app:assembleOssRelease
-          APK=$(find app/build/outputs/apk -name '*arm64-v8a*.apk')
-          APK=$(dirname $APK)
-          echo "APK=$APK" >> $GITHUB_ENV
+          ./gradlew app:assembleOssRelease --no-daemon --build-cache --stacktrace
+          APK_DIR=$(dirname "$(find app/build/outputs/apk -name '*arm64-v8a*.apk' | head -n1)")
+          echo "APK_DIR=$APK_DIR" >> "$GITHUB_ENV"
+          ls -la "$APK_DIR"
       - uses: actions/upload-artifact@v4
         with:
           name: APKs
-          path: ${{ env.APK }}
+          path: ${{ env.APK_DIR }}/*.apk
+          if-no-files-found: error
   publish:
     name: Publish Release
     if: github.event.inputs.publish != 'y'
@@ -132,7 +198,7 @@ jobs:
           ./ghr -delete -t "${{ github.token }}" -n "${{ github.event.inputs.tag }}" "${{ github.event.inputs.tag }}" apks
   play:
     name: Build Play Bundle
-    if: github.event.inputs.play != 'y'
+    if: github.event.inputs.play == 'y'
     runs-on: ubuntu-latest
     needs:
       - libcore
@@ -145,17 +211,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Golang Status
-        run: find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status
-      - name: Libcore Status
-        run: git ls-files libcore | xargs cat | sha1sum > libcore_status
-      - name: LibCore Cache
-        id: cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/libs/libcore.aar
-          key: ${{ hashFiles('.github/workflows/*', 'golang_status', 'libcore_status') }}
       - name: Download libcore.aar
         uses: actions/download-artifact@v4
         with:
@@ -164,8 +219,10 @@ jobs:
       - name: Gradle cache
         uses: actions/cache@v4
         with:
-          path: ~/.gradle
-          key: gradle-play-${{ hashFiles('**/*.gradle.kts') }}
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-play-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', '**/gradle-wrapper.properties') }}
       - name: Checkout Library
         run: |
           git submodule update --init 'app/*'
@@ -177,11 +234,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           echo "ndk.dir=${ANDROID_HOME}/ndk/25.0.8775105" >> local.properties
           export LOCAL_PROPERTIES="${{ secrets.LOCAL_PROPERTIES }}"
           ./run init action gradle
-          ./gradlew bundlePlayRelease
+          ./gradlew bundlePlayRelease --no-daemon --build-cache
       - uses: actions/upload-artifact@v4
         with:
           name: AAB

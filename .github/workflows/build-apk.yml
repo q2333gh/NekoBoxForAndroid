@@ -22,13 +22,41 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Golang Status
+        run: find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status
+
+      - name: Libcore Status
+        run: git ls-files libcore | xargs cat | sha1sum > libcore_status
+
+      - name: LibCore Cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/libs/libcore.aar
+          key: libcore-${{ runner.os }}-${{ hashFiles('golang_status', 'libcore_status') }}
+
       - name: Set up Go
+        if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:
           go-version: "1.25.5"
           cache: false
 
+      - name: Go build cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/bin
+            ~/go/pkg/mod
+          key: go-libcore-${{ runner.os }}-${{ hashFiles('libcore/**/*.go', 'libcore/go.mod', 'libcore/go.sum', 'buildScript/lib/core/get_source_env.sh', 'buildScript/lib/core/patches/**') }}
+          restore-keys: |
+            go-libcore-${{ runner.os }}-${{ hashFiles('libcore/go.mod', 'libcore/go.sum', 'buildScript/lib/core/get_source_env.sh', 'buildScript/lib/core/patches/**') }}-
+
       - name: Install Android SDK / NDK
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT}"
@@ -48,20 +76,6 @@ jobs:
           echo "NDK=${SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
           echo "${SDK_ROOT}/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           echo "${SDK_ROOT}/platform-tools" >> "$GITHUB_PATH"
-
-      - name: Golang Status
-        run: find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status
-
-      - name: Libcore Status
-        run: git ls-files libcore | xargs cat | sha1sum > libcore_status
-
-      - name: LibCore Cache
-        id: cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/libs/libcore.aar
-          key: ${{ hashFiles('.github/workflows/*', 'golang_status', 'libcore_status') }}
 
       - name: Native Build
         if: steps.cache.outputs.cache-hit != 'true'
@@ -129,7 +143,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-oss-${{ hashFiles('**/*.gradle.kts', '**/gradle-wrapper.properties') }}
+          key: gradle-oss-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', '**/gradle-wrapper.properties') }}
 
       - name: Gradle Build
         env:
@@ -145,7 +159,7 @@ jobs:
           chmod +x run gradlew
           find buildScript -name '*.sh' -exec chmod +x {} +
           ./run init action gradle
-          ./gradlew app:assembleOssRelease --no-daemon --stacktrace
+          ./gradlew app:assembleOssRelease --no-daemon --build-cache --stacktrace
           APK_DIR=$(dirname "$(find app/build/outputs/apk -name '*arm64-v8a*.apk' | head -n1)")
           echo "APK_DIR=$APK_DIR" >> "$GITHUB_ENV"
           ls -la "$APK_DIR"
