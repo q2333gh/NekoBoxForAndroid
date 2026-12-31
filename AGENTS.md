@@ -35,6 +35,14 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File X:\t1_workspace\NekoBoxForAndroid\
 - 模拟器测试必须验证：API 鉴权、规则 apply 后热重载、`tun0` ifindex/地址和 App PID 不变、白名单强制代理、黑名单强制直连、冲突拒绝、节点并发测速、错误 token 被拒、非 root 控制
 - 任何改动手机侧代码后都必须跑该流水线；失败的步骤必须修复到流水线全绿
 
+## 可观测性（开发过程 + CI/CD）
+
+- 本地模拟器 E2E：每次运行输出 `artifacts/emulator-e2e/<timestamp>/pipeline.log` 与 `result.json`；`result.json` 含每个 step 的耗时 `ms`、总耗时 `total_ms`、APK 大小 `apk_bytes`、nbx 大小 `nbx_bytes`。
+- GitHub Actions：workflow 的 `$GITHUB_STEP_SUMMARY` 记录 LibCore cache/go-cache 命中、APK 大小、release 是否复用已有 Build APK artifact；可在 Actions run 页面直接查看。
+- 历史汇总：`pwsh -NoProfile -File X:\t1_workspace\NekoBoxForAndroid\scripts\ci-metrics.ps1`（默认最近 8 次 CI + 本地 E2E；支持 `-Limit N`、`-Json`、`-LocalOnly`、`-CiOnly`、`-OutFile path`）。
+- 缓存/复用策略：LibCore cache key 只由 `libcore/**` 与 `buildScript/**` 的确定性哈希决定（不包含 `.github/workflows/*`，且 `find/sort` 排序保证稳定）；Go build cache 加速 libcore 重编；Release Build 优先复用同 commit 的 `Build APK` workflow 产出的 `NekoBox-APKs` artifact（复用失败自动回退本地 Gradle 构建）。
+- Release workflow 输入：`tag` 必填；`play=y` 才额外构建 Play Bundle（默认跳过）；`publish=y` 只做 dry-run 不发布 GitHub Release。
+
 ## 代码更新后的强制发布流程
 
 每次更新代码后，必须完成以下步骤，不能只修改代码而不发布：

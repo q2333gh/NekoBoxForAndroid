@@ -30,6 +30,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 $adb = Join-Path $AndroidSdk 'platform-tools\adb.exe'
 $emulatorExe = Join-Path $AndroidSdk 'emulator\emulator.exe'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$script:startedAt = Get-Date
 $artifactDir = Join-Path (Join-Path $repo 'artifacts') (Join-Path 'emulator-e2e' $stamp)
 New-Item -ItemType Directory -Force $artifactDir | Out-Null
 $logFile = Join-Path $artifactDir 'pipeline.log'
@@ -702,6 +703,10 @@ try {
         full_build = [bool]$FullBuild
         artifact_dir = $artifactDir
         steps = $script:steps
+        total_ms = [int]((Get-Date) - $script:startedAt).TotalMilliseconds
+        apk_path = if ($script:apkPath) { $script:apkPath } else { '' }
+        apk_bytes = if ($script:apkPath -and (Test-Path $script:apkPath)) { (Get-Item $script:apkPath).Length } else { 0 }
+        nbx_bytes = if ($script:nbxBin -and (Test-Path $script:nbxBin)) { (Get-Item $script:nbxBin).Length } else { 0 }
         tun_identity = if ($script:tunBefore) { $script:tunBefore } else { '' }
         bg_pid = if ($script:pidBefore) { $script:pidBefore } else { '' }
         baseline_direct = if ($script:baselineDirect) { $script:baselineDirect } else { '' }

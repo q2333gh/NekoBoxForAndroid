@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -23,10 +27,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Golang Status
-        run: find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status
+        run: (find buildScript -type f; printf '%s\n' libcore/*.sh) | LC_ALL=C sort | xargs cat | sha1sum > golang_status
 
       - name: Libcore Status
-        run: git ls-files libcore | xargs cat | sha1sum > libcore_status
+        run: git ls-files -z libcore | LC_ALL=C sort -z | xargs -0 cat | sha1sum > libcore_status
 
       - name: LibCore Cache
         id: cache
@@ -44,6 +48,7 @@ jobs:
           cache: false
 
       - name: Go build cache
+        id: gocache
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
@@ -97,6 +102,17 @@ jobs:
           name: libcore-aar
           path: app/libs/libcore.aar
           if-no-files-found: error
+
+      - name: LibCore summary
+        if: always()
+        run: |
+          {
+            echo "### LibCore"
+            echo "- cache-hit: \`${{ steps.cache.outputs.cache-hit }}\`"
+            echo "- go-build-cache-hit: \`${{ steps.gocache.outputs.cache-hit }}\`"
+            echo "- key: \`${{ steps.cache.outputs.cache-primary-key }}\`"
+            ls -lh app/libs/libcore.aar 2>/dev/null | awk '{print "- artifact: " $5}' || true
+          } >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: Build OSS APK
@@ -170,3 +186,12 @@ jobs:
           name: NekoBox-APKs
           path: ${{ env.APK_DIR }}/*.apk
           if-no-files-found: error
+
+      - name: Build summary
+        if: always()
+        run: |
+          {
+            echo "### Build APK"
+            echo "- APK dir: \`${{ env.APK_DIR }}\`"
+            ls -lh "${{ env.APK_DIR }}"/*.apk 2>/dev/null | awk '{print "- " $9 ": " $5}' || true
+          } >> "$GITHUB_STEP_SUMMARY"
