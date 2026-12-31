@@ -480,6 +480,20 @@ try {
         Log "bad token rejected OK"
     }
 
+    Step 'effective-rules-runtime-order' {
+        $eff = Invoke-NbxJson effective
+        Assert ($eff.Json.ok -eq $true) "effective ok!=true"
+        Assert ($eff.Json.data.source -eq 'core_router') "effective source != core_router: $($eff.Json.data.source)"
+        $rules = @($eff.Json.data.rules)
+        Assert ($rules.Count -ge 5) "effective rules count too small: $($rules.Count)"
+        Assert ([int]$eff.Json.data.count -eq $rules.Count) "effective count mismatch: $($eff.Json.data.count) vs $($rules.Count)"
+        $builtin = @($rules | Where-Object { $_.action -match 'hijack-dns' })
+        Assert ($builtin.Count -ge 1) "no hijack-dns builtin rule in effective order"
+        $script:builtinIndex = [int]$builtin[0].index
+        $actions = @($rules | ForEach-Object { $_.action } | Select-Object -Unique) -join ','
+        Log "effective baseline: count=$($rules.Count) firstBuiltinIndex=$($script:builtinIndex) actions=$actions"
+    }
+
     Step 'whitelist-force-proxy' {
         $r = Invoke-NbxJson add whitelist myip.ipip.net
         Assert ($r.Json.data.added -eq $true) "add whitelist added != true"
@@ -501,6 +515,14 @@ try {
         Assert ($viaProxy -eq $script:baselineProxy) "whitelist not force-proxied via 2080"
         $stillDirect = Extract-Ip (Probe 'http://ip.3322.net' '127.0.0.1:2080')
         Assert ($stillDirect -eq $script:baselineDirect) "other CN domain no longer direct"
+
+        $eff = Invoke-NbxJson effective
+        $wlRules = @($eff.Json.data.rules | Where-Object { $_.payload -match 'myip\.ipip\.net' })
+        Assert ($wlRules.Count -ge 1) "effective rules missing whitelisted myip.ipip.net"
+        Assert ($wlRules[0].action -match 'proxy') "whitelisted effective action not proxy: $($wlRules[0].action)"
+        $script:wlIndex = [int]$wlRules[0].index
+        Assert ($script:wlIndex -gt $script:builtinIndex) "whitelisted rule appears before builtin rule"
+        Log "effective whitelist: index=$($script:wlIndex) action=$($wlRules[0].action) payload=$($wlRules[0].payload)"
     }
 
     Step 'blacklist-force-direct' {
@@ -514,6 +536,14 @@ try {
         $viaProxy = Extract-Ip (Probe 'http://checkip.amazonaws.com' '127.0.0.1:2080')
         Log "blacklisted checkip: via2080=$viaProxy expected direct=$($script:baselineDirect)"
         Assert ($viaProxy -eq $script:baselineDirect) "blacklist not force-direct via 2080 (got $viaProxy)"
+
+        $eff = Invoke-NbxJson effective
+        $blRules = @($eff.Json.data.rules | Where-Object { $_.payload -match 'checkip\.amazonaws\.com' })
+        Assert ($blRules.Count -ge 1) "effective rules missing blacklisted checkip.amazonaws.com"
+        Assert ($blRules[0].action -match 'bypass|direct') "blacklisted effective action not bypass/direct: $($blRules[0].action)"
+        $blIndex = [int]$blRules[0].index
+        Assert ($blIndex -gt $script:wlIndex) "blacklist rule does not come after whitelist rule"
+        Log "effective blacklist: index=$blIndex action=$($blRules[0].action) payload=$($blRules[0].payload)"
     }
 
     Step 'conflict-rejected' {
@@ -583,6 +613,11 @@ try {
         $svcs = (Adb-Shell 'dumpsys activity services moe.nb4a | grep ServiceRecord').Text
         Log "services: $svcs"
         Assert ($svcs -notmatch 'ControlService') "unexpected ControlService"
+
+        $eff = Invoke-NbxJson effective
+        $left = @($eff.Json.data.rules | Where-Object { $_.payload -match 'myip\.ipip\.net|checkip\.amazonaws\.com' })
+        Assert ($left.Count -eq 0) "effective rules still contain removed entries"
+        Log "effective rules after cleanup: count=$($eff.Json.data.count)"
     }
 
     Log 'ALL STEPS PASSED'

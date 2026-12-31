@@ -36,6 +36,10 @@ object ControlBridge {
                 requireMethod(method, "GET")
                 rules()
             }
+            "/v1/rules/effective" -> {
+                requireMethod(method, "GET")
+                effectiveRules()
+            }
             "/v1/rules/apply" -> {
                 requireMethod(method, "POST")
                 applyRules(parseJsonObject(body))
@@ -113,6 +117,29 @@ object ControlBridge {
         return JSONObject()
             .put("managed", managed)
             .put("all", all)
+    }
+
+    private fun effectiveRules(): JSONObject {
+        val box = try {
+            DataStore.baseService?.data?.proxy?.box
+        } catch (_: Throwable) {
+            null
+        } ?: throw ApiException(409, "not_connected", "NekoBox core is not running")
+        val raw = try {
+            box.routeRules()
+        } catch (e: Throwable) {
+            throw ApiException(500, "core_error", e.message ?: e.javaClass.simpleName)
+        }
+        val parsed = try {
+            JSONObject(raw)
+        } catch (e: Throwable) {
+            throw ApiException(500, "core_parse_error", e.message ?: e.javaClass.simpleName)
+        }
+        val rules = parsed.optJSONArray("rules") ?: JSONArray()
+        return JSONObject()
+            .put("source", "core_router")
+            .put("count", rules.length())
+            .put("rules", rules)
     }
 
     private fun applyRules(body: JSONObject): JSONObject {
