@@ -27,6 +27,7 @@ import io.nekohasekai.sagernet.aidl.ISagerNetService
 import io.nekohasekai.sagernet.aidl.SpeedDisplayData
 import io.nekohasekai.sagernet.aidl.TrafficData
 import io.nekohasekai.sagernet.bg.BaseService
+import io.nekohasekai.sagernet.bg.RestartCoordinator
 import io.nekohasekai.sagernet.bg.SagerConnection
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.GroupManager
@@ -86,9 +87,21 @@ class MainActivity : ThemedActivity(),
         }
 
         binding.fab.setOnClickListener {
-            if (DataStore.serviceState.canStop) SagerNet.stopService() else connect.launch(
-                null
-            )
+            val state = DataStore.serviceState
+            when {
+                RestartCoordinator.isPending() -> Unit
+                state == BaseService.State.Connected -> RestartCoordinator.requestRestart(
+                    this, "main_fab"
+                )
+                state.canStop -> SagerNet.stopService()
+                else -> connect.launch(null)
+            }
+        }
+        binding.fab.setOnLongClickListener {
+            if (DataStore.serviceState.canStop && !RestartCoordinator.isPending()) {
+                SagerNet.stopService()
+            }
+            true
         }
         binding.stats.setOnClickListener { if (DataStore.serviceState.connected) binding.stats.testConnection() }
 
@@ -364,6 +377,9 @@ class MainActivity : ThemedActivity(),
         animate: Boolean = false,
     ) {
         DataStore.serviceState = state
+        if (state == BaseService.State.Connected) {
+            RestartCoordinator.clearPending()
+        }
 
         binding.fab.changeState(state, DataStore.serviceState, animate)
         binding.stats.changeState(state)

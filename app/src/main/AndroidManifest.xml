@@ -338,6 +338,10 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name="io.nekohasekai.sagernet.bg.RestartCoordinatorReceiver"
+            android:exported="false" />
+
         <service
             android:name="androidx.room.MultiInstanceInvalidationService"
             android:process=":bg" />

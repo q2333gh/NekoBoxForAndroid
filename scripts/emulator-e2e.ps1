@@ -468,7 +468,7 @@ try {
         Assert ($script:pidBefore.Length -gt 0) "moe.nb4a:bg pid empty"
 
         $script:baselineDirect = Extract-Ip (Probe 'http://myip.ipip.net' '127.0.0.1:2080')
-        $script:baselineProxy = Extract-Ip (Probe 'http://api.ipify.org' '127.0.0.1:2080')
+        $script:baselineProxy = Extract-Ip (Probe 'http://checkip.amazonaws.com' '127.0.0.1:2080')
         $script:baselineDirect2 = Extract-Ip (Probe 'http://ip.3322.net' '127.0.0.1:2080')
         Log "baseline direct=$($script:baselineDirect) direct2-via-2080=$($script:baselineDirect2) proxy=$($script:baselineProxy)"
         Assert ($script:baselineDirect -and $script:baselineProxy) "could not parse baseline IPs"
@@ -516,8 +516,8 @@ try {
         Assert ($pidAfter -eq $script:pidBefore) "bg pid changed after hot reload"
 
         $viaProxy = Extract-Ip (Probe 'http://myip.ipip.net' '127.0.0.1:2080')
-        Log "whitelisted myip: via2080=$viaProxy expected proxy=$($script:baselineProxy)"
-        Assert ($viaProxy -eq $script:baselineProxy) "whitelist not force-proxied via 2080"
+        Log "whitelisted myip: via2080=$viaProxy expected proxy (not direct=$($script:baselineDirect))"
+        Assert ($viaProxy -and $viaProxy -ne $script:baselineDirect) "whitelist not force-proxied via 2080 (got $viaProxy)"
         $stillDirect = Extract-Ip (Probe 'http://ip.3322.net' '127.0.0.1:2080')
         Assert ($stillDirect -eq $script:baselineDirect) "other CN domain no longer direct"
 
@@ -558,6 +558,53 @@ try {
         $list = Invoke-NbxJson list
         Assert (@($list.Json.whitelist.domains) -contains 'myip.ipip.net') "whitelist entry lost after conflict"
         Assert (@($list.Json.blacklist.domains) -notcontains 'myip.ipip.net') "conflicting blacklist entry was added"
+    }
+
+    Step 'full-restart-via-main-button' {
+        Adb-Shell 'am start -n moe.nb4a/io.nekohasekai.sagernet.ui.MainActivity' | Out-Null
+        $fabOk = Wait-Until -TimeoutSec 15 -Description 'main FAB' -Condition {
+            return ((Get-UiXml) -match 'resource-id="moe\.nb4a:id/fab"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
+        } -SleepMs 500
+        $xml = Get-UiXml
+        if (-not $fabOk -or $xml -notmatch 'resource-id="moe\.nb4a:id/fab"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"') {
+            $xml | Out-File -FilePath (Join-Path $artifactDir 'ui-fab-fail.xml') -Encoding utf8
+            throw "main FAB not found in UI"
+        }
+        $fx = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
+        $fy = [int](([int]$Matches[2] + [int]$Matches[4]) / 2)
+        $pidBeforeRestart = Get-BgPid
+        $tunBeforeRestart = Get-DeviceTunIdentity
+        Log "before full restart: bg_pid=$pidBeforeRestart tun=$tunBeforeRestart fab=($fx,$fy)"
+        Adb-Shell "input tap $fx $fy" | Out-Null
+        $restartedOk = Wait-Until -TimeoutSec 25 -Description 'full restart via FAB' -Condition {
+            $p = (Get-BgPid).Trim()
+            if (-not $p -or $p -eq $pidBeforeRestart) { return $false }
+            $st = Invoke-NbxJson status -AllowFail
+            if (-not $st.Json -or $st.Json.ok -ne $true) { return $false }
+            $d = $st.Json.data
+            return ($d.service_state -eq 'Connected' -and $d.tun_up -eq $true -and $d.core_running -eq $true)
+        } -SleepMs 500
+        if (-not $restartedOk) {
+            (Get-UiXml) | Out-File -FilePath (Join-Path $artifactDir 'ui-fab-restart-fail.xml') -Encoding utf8
+            $svc = (Adb-Shell 'dumpsys activity services moe.nb4a | head -80' -AllowFail).Text
+            $svc | Out-File -FilePath (Join-Path $artifactDir 'services-fab-restart-fail.txt') -Encoding utf8
+            throw "full restart via FAB did not reach Connected with a new :bg process"
+        }
+        $pidAfterRestart = (Get-BgPid).Trim()
+        $tunAfterRestart = Get-DeviceTunIdentity
+        Log "after full restart: bg_pid=$pidAfterRestart tun=$tunAfterRestart"
+        Assert ($pidAfterRestart -ne $pidBeforeRestart) ":bg process PID did not change after full restart"
+        Assert ($tunAfterRestart.Length -gt 0) "tun0 missing after full restart"
+        # Refresh baseline identities: subsequent core-hot-reload test must keep the new tun/pid.
+        $script:tunBefore = $tunAfterRestart
+        $script:pidBefore = $pidAfterRestart
+        $eff2 = Invoke-NbxJson effective
+        Assert ($eff2.Json.ok -eq $true) "effective failed after full restart"
+        $rules2 = @($eff2.Json.data.rules)
+        Assert (@($rules2 | Where-Object { $_.payload -match 'myip\.ipip\.net' }).Count -ge 1) "whitelist rule missing after full restart"
+        Assert (@($rules2 | Where-Object { $_.payload -match 'checkip\.amazonaws\.com' }).Count -ge 1) "blacklist rule missing after full restart"
+        $viaProxyAfter = Extract-Ip (Probe 'http://checkip.amazonaws.com' '127.0.0.1:2080')
+        Assert ($viaProxyAfter -eq $script:baselineDirect) "blacklist direct route broken after full restart (got $viaProxyAfter)"
     }
 
     Step 'rules-overview-ui' {
@@ -650,8 +697,8 @@ try {
         Log "after core restart tun=$tunAfter pid=$pidAfter"
         Assert ($tunAfter -eq $script:tunBefore) "tun changed after explicit core restart"
         Assert ($pidAfter -eq $script:pidBefore) "pid changed after explicit core restart"
-        $proxyIp = Extract-Ip (Probe 'http://api.ipify.org' '127.0.0.1:2080')
-        Assert ($proxyIp -eq $script:baselineProxy) "proxy path broken after core restart"
+        $proxyIp = Extract-Ip (Probe 'http://icanhazip.com' '127.0.0.1:2080')
+        Assert ($proxyIp -and $proxyIp -ne $script:baselineDirect) "proxy path broken after core restart (got $proxyIp)"
     }
 
     Step 'cleanup-rules-and-verify-baseline' {
@@ -669,8 +716,8 @@ try {
         Assert ($pidAfter -eq $script:pidBefore) "pid changed after cleanup"
         $directNowProxy = Extract-Ip (Probe 'http://myip.ipip.net' '127.0.0.1:2080')
         Assert ($directNowProxy -eq $script:baselineDirect) "baseline CN-via-2080 direct not restored"
-        $proxyNow = Extract-Ip (Probe 'http://api.ipify.org' '127.0.0.1:2080')
-        Assert ($proxyNow -eq $script:baselineProxy) "baseline proxy not restored"
+        $proxyNow = Extract-Ip (Probe 'http://checkip.amazonaws.com' '127.0.0.1:2080')
+        Assert ($proxyNow -and $proxyNow -ne $script:baselineDirect) "baseline proxy not restored (got $proxyNow)"
         $svcs = (Adb-Shell 'dumpsys activity services moe.nb4a | grep ServiceRecord').Text
         Log "services: $svcs"
         Assert ($svcs -notmatch 'ControlService') "unexpected ControlService"

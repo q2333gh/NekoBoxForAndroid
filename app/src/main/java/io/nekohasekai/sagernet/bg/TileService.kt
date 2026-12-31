@@ -19,11 +19,15 @@ class TileService : BaseTileService(), SagerConnection.Callback {
     private var tapPending = false
 
     private val connection = SagerConnection(SagerConnection.CONNECTION_ID_TILE)
-    override fun stateChanged(state: BaseService.State, profileName: String?, msg: String?) =
+    override fun stateChanged(state: BaseService.State, profileName: String?, msg: String?) {
+        if (state == BaseService.State.Connected) RestartCoordinator.clearPending()
         updateTile(state, profileName)
+    }
 
     override fun onServiceConnected(service: ISagerNetService) {
-        updateTile(BaseService.State.values()[service.state], service.profileName)
+        val state = BaseService.State.values()[service.state]
+        if (state == BaseService.State.Connected) RestartCoordinator.clearPending()
+        updateTile(state, service.profileName)
         if (tapPending) {
             tapPending = false
             onClick()
@@ -81,13 +85,19 @@ class TileService : BaseTileService(), SagerConnection.Callback {
     }
 
     private fun toggle() {
+        if (RestartCoordinator.isPending()) return
         val service = connection.service
-        if (service == null) tapPending =
-            true else BaseService.State.values()[service.state].let { state ->
-            when {
-                state.canStop -> SagerNet.stopService()
-                state == BaseService.State.Stopped -> SagerNet.startService()
-            }
+        if (service == null) {
+            tapPending = true
+            return
+        }
+        val state = BaseService.State.values()[service.state]
+        when {
+            state == BaseService.State.Connected -> RestartCoordinator.requestRestart(
+                applicationContext, "qs_tile"
+            )
+            state.canStop -> SagerNet.stopService()
+            state == BaseService.State.Stopped -> SagerNet.startService()
         }
     }
 }
